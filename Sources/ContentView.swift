@@ -5,6 +5,7 @@ struct ContentView: View {
     @State private var showOffset = false
     @State private var confirmClear = false
     @State private var showPanel = false
+    @State private var showDiagnostics = false
 
     var body: some View {
         GeometryReader { geo in
@@ -41,6 +42,18 @@ struct ContentView: View {
 
                 HeavyDamageBanner(game: web.game)
 
+                if let toast = web.toast {
+                    Text(toast)
+                        .font(.footnote.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+
                 if web.showFPS {
                     Text(web.fps.map { "\($0) fps" } ?? "-- fps")
                         .font(.caption2.monospacedDigit().bold())
@@ -64,6 +77,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showOffset) { OffsetSheet(web: web) }
+        .sheet(isPresented: $showDiagnostics) { DiagnosticsSheet(web: web) }
         .confirmationDialog("Cookieとキャッシュをすべて消去しますか？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("消去する", role: .destructive) { web.clearAllData() }
         }
@@ -83,6 +97,7 @@ struct ContentView: View {
             Button { showOffset = true } label: { Label("表示位置の微調整", systemImage: "slider.vertical.3") }
             Toggle(isOn: $web.limitFPS) { Label("省電力（30fps）", systemImage: "leaf") }
             Toggle(isOn: $web.showFPS) { Label("FPSを表示", systemImage: "speedometer") }
+            Button { showDiagnostics = true } label: { Label("診断（重さ・強制終了）", systemImage: "stethoscope") }
             Button { web.snapshot() } label: { Label("スクリーンショット", systemImage: "camera") }
             Divider()
             Button(role: .destructive) { confirmClear = true } label: {

@@ -29,6 +29,20 @@ final class WebController: NSObject, ObservableObject {
     @Published var showFPS: Bool {
         didSet { UserDefaults.standard.set(showFPS, forKey: "showFPS"); if !showFPS { fps = nil } }
     }
+    /// 母港に戻ったとき、メモリ不足で落ちる前に先回りして再読み込みする
+    @Published var autoRefresh: Bool {
+        didSet { UserDefaults.standard.set(autoRefresh, forKey: "autoRefresh") }
+    }
+    /// 画面下に数秒だけ出す短いお知らせ（操作を止めない）
+    @Published var toast: String?
+    /// 診断用の記録（ゲーム画面の強制終了・メモリ警告）
+    @Published private(set) var health = HealthLog.load()
+    /// 今のページを読み込んでからの経過の起点
+    @Published private(set) var sessionStart = Date()
+    private var memoryWarnedThisSession = false
+    private var lastCacheClear = Date()
+    private var toastTask: Task<Void, Never>?
+
     /// ゲーム画面の実際のフレームレート（診断用）
     @Published private(set) var fps: Int?
     private var fpsReported = Date.distantPast
@@ -42,6 +56,7 @@ final class WebController: NSObject, ObservableObject {
         fitMode = d.object(forKey: "fitMode") as? Bool ?? true
         yOffset = d.double(forKey: "yOffset")
         limitFPS = d.object(forKey: "limitFPS") as? Bool ?? true
+        autoRefresh = d.object(forKey: "autoRefresh") as? Bool ?? true
         showFPS = d.bool(forKey: "showFPS")
 
         let config = WKWebViewConfiguration()
@@ -69,7 +84,71 @@ final class WebController: NSObject, ObservableObject {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.bounces = false
         webView.allowsBackForwardNavigationGestures = false
+
+        game.onPort = { [weak self] in self?.handlePort() }
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleMemoryWarning() }
+        }
         goHome()
+    }
+
+    // MARK: - メモリ対策
+
+    /// iOS からメモリ不足の警告が来たら、ゲーム画面のメモリ上のキャッシュを捨て、
+    /// 次に母港へ戻ったときに再読み込みする
+    private func handleMemoryWarning() {
+        health.memoryWarnings += 1
+        health.save()
+        memoryWarnedThisSession = true
+        clearMemoryCache()
+    }
+
+    /// ゲーム画面が持つ「メモリ上のキャッシュ」だけを消す（ログインやディスクのキャッシュは残る）
+    private func clearMemoryCache() {
+        lastCacheClear = Date()
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeMemoryCache],
+                                                modifiedSince: .distantPast) {}
+    }
+
+    /// 自動で再読み込みする目安の時間（過去の強制終了までの時間の8割。記録がなければ nil）
+    var refreshThreshold: TimeInterval? { health.refreshThreshold }
+
+    private func handlePort() {
+        let uptime = Date().timeIntervalSince(sessionStart)
+        // 母港に戻るたび、10分以上たっていればメモリ上のキャッシュを捨てる
+        if Date().timeIntervalSince(lastCacheClear) > 600 { clearMemoryCache() }
+        guard autoRefresh, uptime > 300 else { return }
+        let reason: String?
+        if memoryWarnedThisSession {
+            reason = "メモリが不足してきたため"
+        } else if let t = refreshThreshold, uptime > t {
+            reason = "これまで約\(Int(t / 60 / 0.8))分で強制終了していたため"
+        } else {
+            reason = nil
+        }
+        guard let reason else { return }
+        health.autoRefreshes += 1
+        health.save()
+        showToast("\(reason)、母港で再読み込みします")
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            self?.webView.reload()
+        }
+    }
+
+    func showToast(_ text: String) {
+        toast = text
+        toastTask?.cancel()
+        toastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled { self?.toast = nil }
+        }
+    }
+
+    func resetHealth() {
+        health = HealthLog()
+        health.save()
     }
 
     private func installScripts() {
@@ -141,6 +220,8 @@ final class WebController: NSObject, ObservableObject {
 extension WebController: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         isLoading = true
+        sessionStart = Date()
+        memoryWarnedThisSession = false
         gameFound = false
         updateScrollLock()
     }
@@ -161,9 +242,12 @@ extension WebController: WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    /// メモリ不足でWebプロセスが落ちたら自動で再読み込み
+    /// メモリ不足でゲーム画面の処理（Webプロセス）が強制終了されたら記録して再読み込み
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        message = "ページが停止したため再読み込みします"
+        health.recordTermination(uptime: Date().timeIntervalSince(sessionStart),
+                                 memoryWarned: memoryWarnedThisSession)
+        health.save()
+        showToast("ゲーム画面がメモリ不足で停止したため、再読み込みします")
         webView.reload()
     }
 

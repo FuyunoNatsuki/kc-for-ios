@@ -133,6 +133,8 @@ final class GameState: ObservableObject {
 
     private(set) var master = MasterCache()
     var onTimersChanged: (() -> Void)?
+    /// 母港に戻ったとき（api_port/port）に呼ばれる
+    var onPort: (() -> Void)?
 
     private static var cacheURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -341,6 +343,7 @@ final class GameState: ObservableObject {
             }
         }
         lastUpdate = Date()
+        if path == "api_port/port" { onPort?() }
     }
 
     // MARK: パース
